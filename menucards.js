@@ -52,6 +52,7 @@ const SECTIONS = [
   { icon: '🎨', title: 'MEDIA', rows: [
     ['tosticker', 'To Sticker', 'Photo → sticker (reply)'],
     ['toasticker', 'To Animated Sticker', 'Video / GIF → animated sticker (reply)'],
+    ['soundsticker', 'Sound Sticker', 'Video with sound → sticker that plays sound (reply)'],
     ['toimg', 'To Image', 'Sticker → photo (reply)'],
     ['tovideo', 'To Video', 'Animated sticker → video (reply)'],
     ['emojimix', 'Emoji Mix', 'Mix 2 emojis into a sticker', '😂+😍'],
