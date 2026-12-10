@@ -6,21 +6,28 @@ import { logger } from '../lib/config.js';
 import { unwrapMessage } from '../lib/text.js';
 import { addPackSticker, clearUserPack, packSize } from '../lib/reactpack.js';
 
+// WhatsApp's own animated stickers arrive wrapped in lottieStickerMessage; unwrap them so they are at least recognised.
+function stickerOf(m) { return m.stickerMessage || m.lottieStickerMessage?.message?.stickerMessage || null; }
+
 function findSticker(msg, jid) {
   const own = unwrapMessage(msg.message);
-  if (own.stickerMessage) return msg;
+  if (stickerOf(own)) return { target: msg, part: stickerOf(own) };
   const ctx = own.extendedTextMessage?.contextInfo;
   const quoted = ctx?.quotedMessage ? unwrapMessage(ctx.quotedMessage) : null;
-  if (!quoted?.stickerMessage) return null;
-  return { key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant, fromMe: false }, message: quoted };
+  const part = quoted && stickerOf(quoted);
+  if (!part) return null;
+  const message = quoted.stickerMessage ? quoted : { stickerMessage: part };
+  return { part, target: { key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant, fromMe: false }, message } };
 }
 
 export default [
   {
     name: 'addreact', aliases: ['addreactsticker'], owner: true, react: '➕',
     async run({ sock, msg, jid, reply }) {
-      const target = findSticker(msg, jid);
-      if (!target) return reply('Reply to a sticker with *.addreact* and it will be used as a command reaction sticker.');
+      const found = findSticker(msg, jid);
+      if (!found) return reply('Reply to a sticker with *.addreact* and it will be used as a command reaction sticker.');
+      const { target, part } = found;
+      if (/was|lottie/i.test(part.mimetype || '') || part.isLottie) return reply('❌ That is a WhatsApp Lottie sticker (.was format). It cannot be sent as a reaction sticker. Use a normal animated WebP sticker.');
       try {
         const buf = await downloadMediaMessage(target, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
         const res = addPackSticker(buf);
@@ -28,7 +35,9 @@ export default [
         if (res === 'duplicate') return reply(`ℹ️ That sticker is already in the pack. (${packSize()} total)`);
         return reply(`✅ Added. The pack has ${packSize()} sticker(s). Set *Command reaction* to *sticker* in /settings to use them.`);
       } catch (err) {
-        return reply(`❌ Could not add it: ${/too big/.test(String(err?.message)) ? 'sticker is bigger than 1 MB' : 'send a normal WebP sticker'}.`);
+        const m = String(err?.message || err);
+        console.error('addreact error:', m);
+        return reply(`❌ Could not add it: ${/too big/.test(m) ? `sticker is bigger than 1 MB (${Math.round(Number(part.fileLength || 0) / 1024)} KB)` : /not a WebP/.test(m) ? `not a WebP file (${part.mimetype || 'unknown type'})` : m.slice(0, 120)}`);
       }
     },
   },
