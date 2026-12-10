@@ -58,6 +58,9 @@
     { title: 'General', items: [
       { k: 'mode', type: 'select', label: 'Who can use the bot', hint: 'Private means only you.', options: [['public', 'Everyone (public)'], ['private', 'Only me (private)']] },
     ] },
+    { title: 'Command reaction', items: [
+      { k: 'cmdReact', type: 'select', label: 'When I send a command, the bot reacts with', hint: 'WhatsApp cannot react with a sticker, so "Sticker" means the bot sends the emoji as a sticker replying to your command.', options: [['emoji', '😍 Emoji reaction'], ['sticker', '🎭 Sticker'], ['both', '😍🎭 Emoji and sticker']] },
+    ] },
     { title: '👑 Branding', premiumOnly: true, note: 'Your own bot name, footer and logo in every reply. Premium only.', items: [
       { k: 'brandName', type: 'text', max: 30, label: 'Bot name', hint: 'Replaces the default bot name in menus and replies. Leave empty for the default.', placeholder: 'My Bot' },
       { k: 'brandFooter', type: 'text', max: 60, label: 'Footer text', hint: 'Replaces the default footer text. Leave empty for the default.', placeholder: 'Powered by me' },
