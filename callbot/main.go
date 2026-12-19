@@ -71,6 +71,7 @@ type session struct {
 	pairCode string
 	qrOnce   sync.Once
 	qrCh     chan struct{}
+	failCh   chan string // first reason WhatsApp gives for refusing the connection (outdated client, ban, stream error)
 }
 
 /* ---------- manager ---------- */
@@ -172,13 +173,28 @@ func (m *manager) restore() {
 // newSession builds a whatsmeow client + meowcaller client. The caller stores it in m.sessions.
 func (m *manager) newSession(id string, dev *store.Device) *session {
 	cli := whatsmeow.NewClient(dev, waLog.Stdout("WA-"+id[:6], "WARN", true))
-	s := &session{id: id, m: m, cli: cli, qrCh: make(chan struct{})}
+	s := &session{id: id, m: m, cli: cli, qrCh: make(chan struct{}), failCh: make(chan string, 1)}
+	fail := func(why string) {
+		log.Printf("[%s] WhatsApp refused the connection: %s", id, why)
+		select {
+		case s.failCh <- why:
+		default:
+		}
+	}
 	s.mc = meowcaller.NewClient(cli)
 	s.mc.OnIncomingCall(s.onCall)
 	cli.AddEventHandler(func(evt any) {
 		switch e := evt.(type) {
 		case *events.QR:
 			s.qrOnce.Do(func() { close(s.qrCh) })
+		case *events.ConnectFailure:
+			fail(fmt.Sprintf("connect failure %v %s", e.Reason, e.Message))
+		case *events.ClientOutdated:
+			fail("the call service is outdated, redeploy with a cleared build cache so the newest hypermeow is fetched")
+		case *events.TemporaryBan:
+			fail(fmt.Sprintf("temporarily banned (%v, %v)", e.Code, e.Expire))
+		case *events.StreamError:
+			fail("stream error " + e.Code)
 		case *events.PairSuccess:
 			log.Printf("[%s] linked as %s", id, e.ID.User)
 			m.bind(id, e.ID)
@@ -243,8 +259,10 @@ func (m *manager) pair(id, phone string) (string, error) {
 	}
 	select {
 	case <-s.qrCh:
+	case why := <-s.failCh:
+		return fail(errors.New("WhatsApp refused the connection: " + why))
 	case <-time.After(30 * time.Second):
-		return fail(errors.New("WhatsApp did not answer in time, try again"))
+		return fail(errors.New("WhatsApp did not answer in time (see the [callbot] lines in the server log; the server IP may be blocked or rate limited), try again"))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

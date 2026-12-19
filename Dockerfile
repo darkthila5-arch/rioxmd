@@ -6,7 +6,7 @@ WORKDIR /src
 COPY callbot/ ./
 # Print the meowcaller API into the build log (to find the "start a call" function), then try the build with
 # outgoing calls (-tags dial); if that does not compile, fall back to the normal build.
-RUN echo "cache-bust-3" && go mod tidy \
+RUN echo "cache-bust-4" && go mod tidy \
  && (echo "=== MEOWCALLER API START v3 ==="; go doc -all github.com/purpshell/meowcaller 2>&1 | grep -E "^(func|type|    func)" | head -150; go doc github.com/purpshell/meowcaller.CallOptions 2>&1 | head -40; echo "=== MEOWCALLER API END v3 ===") || true
 RUN (echo "=== DIAL BUILD v3 ==="; go build -tags dial -trimpath -ldflags="-s -w" -o /out/callbot . ) \
  || (echo "=== DIAL BUILD FAILED, using normal build ==="; go build -trimpath -ldflags="-s -w" -o /out/callbot .)
