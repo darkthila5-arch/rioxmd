@@ -230,8 +230,23 @@ func (m *manager) forget(id string, s *session) {
 	m.persistLocked()
 }
 
+// refreshWAVersion asks WhatsApp Web for its current client version and uses it for new connections.
+// Without this the version compiled into the library goes stale and WhatsApp answers "405 Client outdated".
+func refreshWAVersion() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	v, err := whatsmeow.GetLatestVersion(ctx, nil)
+	if err != nil {
+		log.Printf("could not fetch the latest WhatsApp version (%v), using the built-in one", err)
+		return
+	}
+	store.SetWAVersion(*v)
+	log.Printf("using WhatsApp Web version %s", v.String())
+}
+
 // pair starts linking this service as a second device on the given phone number and returns the 8 character code.
 func (m *manager) pair(id, phone string) (string, error) {
+	refreshWAVersion()
 	m.mu.Lock()
 	if old := m.sessions[id]; old != nil {
 		if old.cli.Store.ID != nil {
@@ -730,6 +745,7 @@ func ffmpegAvailable() bool {
 }
 
 func main() {
+	refreshWAVersion()
 	secret := os.Getenv("CALLBOT_SECRET")
 	if len(secret) < 16 {
 		log.Fatal("CALLBOT_SECRET must be set (16+ characters)")
