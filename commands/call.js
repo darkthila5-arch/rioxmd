@@ -76,6 +76,7 @@ export default [
             '',
             `${PREFIX}callstream on / off`,
             `${PREFIX}callstream loop on / off`,
+            `${PREFIX}callstream record on / off — voicemail: caller is warned, their audio is sent to you (now: ${getSetting(sessionId, 'callRecord', false) ? 'ON' : 'OFF'})`,
             `${PREFIX}callstream report on / off — result message after every call (now: ${getSetting(sessionId, 'callReport', true) ? 'ON' : 'OFF'})`,
             `${PREFIX}callstream unlink — remove the linked call device`,
             `${PREFIX}setcallaudio / ${PREFIX}setcallvideo — choose what is played (voice call → audio, video call → video)`
@@ -88,6 +89,12 @@ export default [
           setSetting(sessionId, 'callReport', rv);
           return reply(`✅ Call report: *${rv ? 'ON' : 'OFF'}* (${rv ? 'you get a result message in your own chat after every call' : 'no message after calls'})`);
         }
+        if (sub === 'record') {
+          const rv = parseToggle(args[1]);
+          if (rv === null) return reply(`Call recording is *${getSetting(sessionId, 'callRecord', false) ? 'ON' : 'OFF'}*.\nUse ${PREFIX}callstream record on  or  ${PREFIX}callstream record off`);
+          setSetting(sessionId, 'callRecord', rv); await syncCallbot(sessionId, sock);
+          return reply(`✅ Call recording: *${rv ? 'ON' : 'OFF'}*${rv ? '\nCallers are told first (message + voice notice). Only their audio is recorded, up to 60 s after the beep, and it is sent to this number\'s own chat.' : ''}`);
+        }
         if (sub === 'loop') {
           const lv = parseToggle(args[1]);
           if (lv === null) return reply(`Use ${PREFIX}callstream loop on  or  ${PREFIX}callstream loop off`);
@@ -99,7 +106,7 @@ export default [
           try { await callbotApi('DELETE', `/sessions/${sessionId}`); } catch (err) { return reply(`❌ ${err?.message || err}`); }
           return reply('✅ Call device unlinked and real call answering turned OFF.');
         }
-        if (sub !== 'on') return reply(`Use ${PREFIX}callstream on / off / loop / report / unlink`);
+        if (sub !== 'on') return reply(`Use ${PREFIX}callstream on / off / loop / record / report / unlink`);
   
         setSetting(sessionId, 'callStream', true);
         if (st.linked) {

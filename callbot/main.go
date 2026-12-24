@@ -45,6 +45,7 @@ type Config struct {
 	Loop    bool     `json:"loop"`    // repeat the clip until the caller hangs up
 	Hangup  bool     `json:"hangup"`  // hang up after the clip has finished
 	Skip    []string `json:"skip"`    // numbers that are never answered (the owner)
+	Record  bool     `json:"record"`  // voicemail: record the caller's audio after telling them
 }
 
 type savedSession struct {
@@ -326,9 +327,10 @@ type callEvent struct {
 	Session string `json:"session"`
 	Peer    string `json:"peer"`
 	Video   bool   `json:"video"`
-	Secs    int    `json:"secs"`    // how long the call lasted
-	Result  string `json:"result"`  // finished | caller_hangup | no_clip | answer_failed
-	Reason  string `json:"reason"`  // end reason given by WhatsApp
+	Secs    int    `json:"secs"`          // how long the call lasted
+	Result  string `json:"result"`        // finished | caller_hangup | no_clip | answer_failed
+	Reason  string `json:"reason"`        // end reason given by WhatsApp
+	Rec     string `json:"rec,omitempty"` // recording file name in <dir>/rec
 }
 
 func (m *manager) pushEvent(e callEvent) {
@@ -382,7 +384,7 @@ func (s *session) onCall(call *meowcaller.Call) {
 	} else if fileExists(videoWav) {
 		audioPath = videoWav
 	}
-	if audioPath == "" && videoPath == "" {
+	if audioPath == "" && videoPath == "" && !cfg.Record {
 		log.Printf("[%s] call from %s but no clip is saved, rejecting", s.id, peer)
 		_ = call.Reject()
 		s.m.pushEvent(callEvent{Session: s.id, Peer: peer, Video: call.IsVideo(), Result: "no_clip"})
@@ -393,6 +395,7 @@ func (s *session) onCall(call *meowcaller.Call) {
 	var restart, finished int32
 	var once, reportOnce sync.Once
 	began := time.Now()
+	rc := &recording{}
 	isVideo := call.IsVideo()
 	report := func(result, reason string) {
 		reportOnce.Do(func() {
@@ -402,11 +405,17 @@ func (s *session) onCall(call *meowcaller.Call) {
 					result = "finished"
 				}
 			}
-			s.m.pushEvent(callEvent{Session: s.id, Peer: peer, Video: isVideo, Secs: int(time.Since(began).Seconds()), Result: result, Reason: reason})
+			s.m.pushEvent(callEvent{Session: s.id, Peer: peer, Video: isVideo, Secs: int(time.Since(began).Seconds()), Result: result, Reason: reason, Rec: rc.finish(s.m.recDir())})
 		})
 	}
 	start := func() {
-		once.Do(func() { go s.play(ctx, cancel, call, cfg, audioPath, videoPath, &restart, &finished) })
+		once.Do(func() {
+			if cfg.Record {
+				go s.voicemail(ctx, cancel, call, rc, audioPath, videoPath, &restart, &finished)
+			} else {
+				go s.play(ctx, cancel, call, cfg, audioPath, videoPath, &restart, &finished)
+			}
+		})
 	}
 	call.OnEnd(func(reason string) {
 		log.Printf("[%s] call from %s ended (%s)", s.id, peer, reason)
@@ -417,6 +426,14 @@ func (s *session) onCall(call *meowcaller.Call) {
 	call.OnReady(start)
 
 	log.Printf("[%s] answering %s call from %s (audio=%v video=%v)", s.id, map[bool]string{true: "video", false: "voice"}[call.IsVideo()], peer, audioPath != "", videoPath != "")
+	if cfg.Record && !s.warnCaller(call) {
+		cfg.Record = false
+		if audioPath == "" && videoPath == "" {
+			_ = call.Reject()
+			cancel()
+			return
+		}
+	}
 	if err := call.Answer(); err != nil {
 		log.Printf("[%s] answer failed: %v", s.id, err)
 		report("answer_failed", err.Error())
@@ -659,6 +676,7 @@ func (m *manager) routes(secret string) http.Handler {
 			Loop    *bool     `json:"loop"`
 			Hangup  *bool     `json:"hangup"`
 			Skip    *[]string `json:"skip"`
+			Record  *bool     `json:"record"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&in); err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid JSON")
@@ -672,6 +690,9 @@ func (m *manager) routes(secret string) http.Handler {
 		}
 		if in.Hangup != nil {
 			cfg.Hangup = *in.Hangup
+		}
+		if in.Record != nil {
+			cfg.Record = *in.Record
 		}
 		if in.Skip != nil {
 			cfg.Skip = *in.Skip
