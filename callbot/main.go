@@ -330,6 +330,7 @@ type callEvent struct {
 	Secs    int    `json:"secs"`          // how long the call lasted
 	Result  string `json:"result"`        // finished | caller_hangup | no_clip | answer_failed
 	Reason  string `json:"reason"`        // end reason given by WhatsApp
+	Out     bool   `json:"out,omitempty"` // a call we placed
 	Rec     string `json:"rec,omitempty"` // recording file name in <dir>/rec
 }
 
@@ -426,7 +427,7 @@ func (s *session) onCall(call *meowcaller.Call) {
 	call.OnReady(start)
 
 	log.Printf("[%s] answering %s call from %s (audio=%v video=%v)", s.id, map[bool]string{true: "video", false: "voice"}[call.IsVideo()], peer, audioPath != "", videoPath != "")
-	if cfg.Record && !s.warnCaller(call) {
+	if cfg.Record && !s.warn(call.Peer().ToNonAD()) {
 		cfg.Record = false
 		if audioPath == "" && videoPath == "" {
 			_ = call.Reject()

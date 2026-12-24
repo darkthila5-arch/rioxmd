@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/polymorfa/hypermeow/types"
 	"github.com/purpshell/meowcaller"
 )
 
@@ -77,18 +78,29 @@ func (s *session) dialPack(phone, pack string, video bool) error {
 	}
 	video = video && videoPath != ""
 
+	cfg := s.m.getCfg(s.id)
+	// recording needs the written notice to reach the other person before the phone rings
+	record := cfg.Record && s.warn(types.NewJID(phone, types.DefaultUserServer))
+
 	call, err := s.startOutgoing(phone, video)
 	if err != nil {
 		return err
 	}
-	cfg := s.m.getCfg(s.id)
 	cfg.Hangup = true // always hang up when the pack has finished
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var restart, ready, accepted, started, finished int32
 	var once sync.Once
+	rc := &recording{}
+	began := time.Now()
 	start := func() {
-		once.Do(func() { go s.play(ctx, cancel, call, cfg, audioPath, videoPath, &restart, &finished) })
+		once.Do(func() {
+			if record {
+				go s.voicemail(ctx, cancel, call, rc, audioPath, videoPath, &restart, &finished)
+			} else {
+				go s.play(ctx, cancel, call, cfg, audioPath, videoPath, &restart, &finished)
+			}
+		})
 	}
 	// start when the other side picked up AND the media path is ready
 	maybeStart := func() {
@@ -99,6 +111,13 @@ func (s *session) dialPack(phone, pack string, video bool) error {
 	}
 	call.OnEnd(func(reason string) {
 		log.Printf("[%s] outgoing call to %s ended (%s)", s.id, phone, reason)
+		result := "caller_hangup"
+		if atomic.LoadInt32(&accepted) == 0 {
+			result = "no_answer"
+		} else if atomic.LoadInt32(&finished) == 1 {
+			result = "finished"
+		}
+		s.m.pushEvent(callEvent{Session: s.id, Peer: phone, Video: video, Secs: int(time.Since(began).Seconds()), Result: result, Reason: reason, Out: true, Rec: rc.finish(s.m.recDir())})
 		cancel()
 	})
 	call.OnVideoKeyframeRequest(func() { atomic.StoreInt32(&restart, 1) })
@@ -111,13 +130,13 @@ func (s *session) dialPack(phone, pack string, video bool) error {
 		maybeStart()
 		// safety net: if the "peer accepted" signal never arrives, start 6 s after the media is ready
 		time.AfterFunc(6*time.Second, func() {
-			if atomic.LoadInt32(&started) == 0 {
+			if !record && atomic.LoadInt32(&started) == 0 {
 				start()
 			}
 		})
 	})
 	time.AfterFunc(ringTimeout, func() {
-		if atomic.LoadInt32(&ready) == 0 && atomic.LoadInt32(&accepted) == 0 {
+		if atomic.LoadInt32(&accepted) == 0 && (record || atomic.LoadInt32(&ready) == 0) {
 			log.Printf("[%s] %s did not answer, hanging up", s.id, phone)
 			_ = call.Hangup()
 			cancel()

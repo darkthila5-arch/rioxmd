@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/polymorfa/hypermeow/proto/waE2E"
+	"github.com/polymorfa/hypermeow/types"
 	"github.com/purpshell/meowcaller"
 	"google.golang.org/protobuf/proto"
 )
@@ -31,10 +32,10 @@ const (
 )
 
 // warnCaller sends the written notice. Recording is allowed only when this succeeds.
-func (s *session) warnCaller(call *meowcaller.Call) bool {
+func (s *session) warn(to types.JID) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	_, err := s.cli.SendMessage(ctx, call.Peer().ToNonAD(), &waE2E.Message{Conversation: proto.String(recordText)})
+	_, err := s.cli.SendMessage(ctx, to, &waE2E.Message{Conversation: proto.String(recordText)})
 	if err != nil {
 		log.Printf("[%s] recording notice not sent, this call will NOT be recorded: %v", s.id, err)
 	}
