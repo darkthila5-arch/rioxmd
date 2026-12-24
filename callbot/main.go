@@ -430,6 +430,7 @@ func (s *session) onCall(call *meowcaller.Call) {
 		cfg.Record = false
 		if audioPath == "" && videoPath == "" {
 			_ = call.Reject()
+			report("notice_failed", "see the [callbot] log")
 			cancel()
 			return
 		}
