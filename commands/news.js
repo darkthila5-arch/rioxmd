@@ -34,9 +34,10 @@ const nfTitle = (t) => {
   return x;
 };
 const SOURCES = {
+  // hirunews.lk dropped its old RSS feeds (/rss, /feed, /rss.xml all 403/404 now - the site was redesigned),
+  // so the home-page scrape is the primary source; canonical non-www URL avoids an extra redirect hop.
   hiru: { name: 'HIRU NEWS', icon: '🔴', feeds: [
-    'https://www.hirunews.lk/rss', 'https://www.hirunews.lk/feed', 'https://www.hirunews.lk/rss.xml',
-    html('https://www.hirunews.lk/', /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?hirunews\.lk)?\/(?:[a-z]{2}\/)?\d{4,}[^"']*)["'][^>]*>([\s\S]{0,400}?)<\/a>/gi),
+    html('https://hirunews.lk/', /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?hirunews\.lk)?\/(?:[a-z]{2}\/)?\d{4,}[^"']*)["'][^>]*>([\s\S]{0,400}?)<\/a>/gi),
     gnews('hirunews.lk')] },
   derana: { name: 'ADA DERANA', icon: '🔵', feeds: [LANG === 'si' ? 'https://sinhala.adaderana.lk/rss.php' : 'https://www.adaderana.lk/rss.php', gnews('adaderana.lk')] },
   itn: { name: 'ITN NEWS', icon: '🟢', feeds: [
@@ -65,9 +66,17 @@ const dec = (s) => String(s || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').
 const plain = (s) => dec(String(s || '').replace(/<[^>]*>/g, ' ')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 const keyOf = (title) => title.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '').slice(0, 90); // same story = same key, whichever feed it came from
 
+// Google News gets hit once per source every poll cycle; after a 429 it stays rate-limited for a while,
+// so back off for all sources instead of hammering it again every 3 minutes.
+let gnewsCooldownUntil = 0;
 async function fetchText(url, ms = 15000) {
-  const res = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html,application/rss+xml,application/xml,*/*' }, signal: AbortSignal.timeout(ms), redirect: 'follow' });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const isGoogle = url.includes('news.google.com');
+  if (isGoogle && Date.now() < gnewsCooldownUntil) throw new Error(`HTTP 429 (cached, retry after ${new Date(gnewsCooldownUntil).toISOString()})`);
+  const res = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html,application/rss+xml,application/xml,*/*', 'accept-language': 'en-US,en;q=0.9,si;q=0.8', referer: new URL(url).origin + '/' }, signal: AbortSignal.timeout(ms), redirect: 'follow' });
+  if (!res.ok) {
+    if (isGoogle && res.status === 429) gnewsCooldownUntil = Date.now() + 10 * 60 * 1000; // back off 10 min
+    throw new Error(`HTTP ${res.status}`);
+  }
   return res.text();
 }
 
