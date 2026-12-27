@@ -60,6 +60,27 @@ function parseLankadeepa(page, base) {
   return out;
 }
 
+// Confirmed from the real page source (2026-12-27): a WordPress/Soledad-theme category archive. Every strip sits
+// in <article id="post-NNNNNN"> inside the main <ul class="penci-grid"> (both the single "featured" lead post and
+// the ordinary grid posts share the exact same thumbnail markup: one <a data-bgset="IMAGE" class="penci-lazy
+// penci-image-holder" href="LINK" title="TITLE">), so one small regex covers both. The same markup also appears in
+// the sidebar widgets for unrelated articles ("latest news", "popular news"), so matches are scoped to the content
+// between the grid's opening <ul> and the pagination button that follows it, not the whole page.
+function parseDinamina(page, base) {
+  const out = [], seen = new Set();
+  const scope = (page.match(/<ul[^>]+class=["'][^"']*penci-grid[^"']*["'][^>]*>([\s\S]*?)<div class=["']penci-pagination/i) || [])[1] || page;
+  for (const m of scope.matchAll(/<a\s+data-bgset=["']([^"']+)["']\s+class=["']penci-lazy penci-image-holder["'][^>]*href=["']([^"']+)["'][^>]*title=["']([^"']*)["']/gi)) {
+    let image = dec(m[1]).trim();
+    let link = dec(m[2]).trim();
+    if (link.startsWith('/')) link = new URL(link, base).toString();
+    if (image.startsWith('/')) image = new URL(image, base).toString();
+    if (seen.has(link)) continue;
+    seen.add(link);
+    out.push({ id: `d${Buffer.from(link).toString('base64url').slice(0, 48)}`, title: plain(m[3]) || 'කාටූන්', link, image });
+  }
+  return out;
+}
+
 const SOURCES = {
   lankadeepa: { name: 'LANKADEEPA CARTOON', icon: '🖊️', feeds: [
     { html: 'https://www.lankadeepa.lk/cartoon/18', custom: parseLankadeepa },
@@ -69,9 +90,11 @@ const SOURCES = {
   divaina: { name: 'DIVAINA CARTOON', icon: '🖌️', feeds: [
     { html: 'https://www.divaina.lk/cartoons', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?divaina\.lk)?\/cartoons\/[^"'?#]+)["'][^>]*>([\s\S]{0,200}?)<\/a>/gi, skip: /^\/cartoons\/?$/ },
     gnews('divaina.lk')] },
+  dinamina: { name: 'DINAMINA CARTOON', icon: '🖍️', feeds: [
+    { html: 'https://www.dinamina.lk/category/%e0%b6%9a%e0%b7%8f%e0%b6%a7%e0%b7%96%e0%b6%b1%e0%b7%8a/', custom: parseDinamina },
+    gnews('dinamina.lk')] },
   // Could not be scraped directly from here (the site blocks automated fetches), and Google News has no real
-  // "cartoon" results indexed for either of these two domains - in practice these two rarely find anything right now.
-  dinamina: { name: 'DINAMINA CARTOON', icon: '🖍️', feeds: [gnews('dinamina.lk')] },
+  // "cartoon" results indexed for this domain - in practice this one rarely finds anything right now.
   mawbima: { name: 'MAWBIMA CARTOON', icon: '✏️', feeds: [gnews('mawbima.lk')] }
 };
 const ALL = Object.keys(SOURCES);
