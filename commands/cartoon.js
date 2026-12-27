@@ -24,14 +24,20 @@ const gnews = (site, extra = 'cartoon') => `https://news.google.com/rss/search?q
 // anything that looks like this gets dropped rather than posted as if it were today's strip.
 const JUNK_TITLE = /index of\b|directory listing|wp-content|wp-admin|page not found|not found\b|403 forbidden|404 error/i;
 
+// lankadeepa's real markup didn't match the first regex ("no stories" in production - the page loads fine, it
+// just found zero links), so this one is deliberately loose: any href under /cartoon/ that isn't the bare
+// category page itself, whatever the exact slug/id format turns out to be.
 const SOURCES = {
   lankadeepa: { name: 'LANKADEEPA CARTOON', icon: '🖊️', feeds: [
-    { html: 'https://www.lankadeepa.lk/cartoon/18', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?lankadeepa\.lk)?\/cartoon\/[^"']+?\/18-(\d+))["'][^>]*>([\s\S]{0,200}?)<\/a>/gi },
+    { html: 'https://www.lankadeepa.lk/cartoon/18', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?lankadeepa\.lk)?\/cartoon\/[^"'?#]+)["'][^>]*>([\s\S]{0,200}?)<\/a>/gi, skip: /^\/cartoon\/?(18)?\/?$/ },
     gnews('lankadeepa.lk')] },
+  // divaina.lk answered every direct request with HTTP 403 in production (blocked for this server specifically -
+  // my own test fetch of the same page worked fine, so it isn't a regex problem); kept here in case that changes.
   divaina: { name: 'DIVAINA CARTOON', icon: '🖌️', feeds: [
-    { html: 'https://www.divaina.lk/cartoons', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?divaina\.lk)?\/cartoons\/(\d+))["'][^>]*>([\s\S]{0,200}?)<\/a>/gi },
+    { html: 'https://www.divaina.lk/cartoons', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?divaina\.lk)?\/cartoons\/[^"'?#]+)["'][^>]*>([\s\S]{0,200}?)<\/a>/gi, skip: /^\/cartoons\/?$/ },
     gnews('divaina.lk')] },
-  // Could not be scraped directly from here (the site blocks automated fetches); Google News is the only source for now.
+  // Could not be scraped directly from here (the site blocks automated fetches), and Google News has no real
+  // "cartoon" results indexed for either of these two domains - in practice these two rarely find anything right now.
   dinamina: { name: 'DINAMINA CARTOON', icon: '🖍️', feeds: [gnews('dinamina.lk')] },
   mawbima: { name: 'MAWBIMA CARTOON', icon: '✏️', feeds: [gnews('mawbima.lk')] }
 };
@@ -67,11 +73,13 @@ function parseHtml(page, f) {
   for (const m of String(page).matchAll(f.re)) {
     let link = dec(m[1]).trim();
     if (link.startsWith('/')) link = new URL(link, f.html).toString();
-    const id = m[2] || link;
-    const title = plain(m[3] || m[2] || '');
-    if (!title || seen.has(id)) continue;
-    seen.add(id);
-    out.push({ id: `l${id}`, title, link, image: '' });
+    let path = link;
+    try { path = new URL(link).pathname; } catch { /* keep as-is */ }
+    if (f.skip && f.skip.test(path)) continue; // the bare category/listing page itself, not an actual strip
+    const title = plain(m[2] || '');
+    if (!title || seen.has(link)) continue;
+    seen.add(link);
+    out.push({ id: `l${Buffer.from(link).toString('base64url').slice(0, 48)}`, title, link, image: '' });
   }
   return out;
 }
@@ -121,8 +129,10 @@ const metaOf = (html, name) => {
 async function enrich(item) {
   if (item.image || item.link.includes('news.google.com')) return item;
   let html = '';
-  try { html = await fetchText(item.link, 10000); } catch { /* no picture then */ }
-  return { ...item, image: html ? metaOf(html, 'og:image') : '' };
+  try { html = await fetchText(item.link, 10000); } catch (err) { console.log(`Cartoon: could not open ${item.link} (${err?.message || err})`); }
+  const image = html ? metaOf(html, 'og:image') : '';
+  if (!image) console.log(`Cartoon: no og:image on ${item.link}${html ? '' : ' (page could not be opened)'}`);
+  return { ...item, image };
 }
 // Picture CDNs (hirunews, lankadeepa, divaina...) commonly refuse hot-linked image requests with no Referer -
 // it has to look like the browser came from the article page, or they 403 and the post goes out as text only.
@@ -132,10 +142,11 @@ async function imageBuffer(url, ref) {
     const headers = { 'user-agent': UA };
     if (ref) { try { headers.referer = new URL(ref).origin + '/'; } catch { /* ref wasn't a URL: no referer */ } }
     const res = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return null;
+    if (!res.ok) { console.log(`Cartoon: image download failed (HTTP ${res.status}) ${url}`); return null; }
     const buf = Buffer.from(await res.arrayBuffer());
-    return buf.length > 1000 && buf.length < 6 * 1048576 ? buf : null;
-  } catch { return null; }
+    if (buf.length <= 1000 || buf.length >= 6 * 1048576) { console.log(`Cartoon: image wrong size (${buf.length} bytes) ${url}`); return null; }
+    return buf;
+  } catch (err) { console.log(`Cartoon: image download error (${err?.message || err}) ${url}`); return null; }
 }
 
 function stamp(now = new Date()) {
@@ -409,21 +420,31 @@ if (!globalThis.__rioCartoonTimer) {
 }
 
 /* ---------- commands ---------- */
-async function headlines(reply, keys, n, showWhy = false) {
-  const parts = await Promise.all(keys.map(async (k) => {
+// Each strip goes out as its own image card (picture + title + link), the same shape the auto-post uses -
+// one message per strip rather than a single text block with bare links, so the actual cartoon is visible.
+async function sendCards(sock, jid, reply, keys, n, showWhy = false) {
+  let sent = 0;
+  for (const k of keys) {
     try {
       const items = (await latest(k)).slice(0, n);
-      return [`${SOURCES[k].icon} *${SOURCES[k].name}*`, ...items.map((i, x) => `${x + 1}. ${clip(i.title, 100)}\n   ${i.link}`)].join('\n');
+      if (!items.length) throw new Error('no stories');
+      for (const item of items) {
+        const full = await enrich(item);
+        const img = await imageBuffer(full.image, full.link);
+        await post(sock, jid, k, full, img);
+        sent++;
+        await sleep(800);
+      }
     } catch (err) {
       const why = showWhy ? `\n_${clip(String(err?.message || err).replace(/https?:\/\/(www\.)?/g, '').split(' | ').map((x) => clip(x, 70)).join('\n'), 500)}_` : ''; // owner only: which address failed and why
-      return `${SOURCES[k].icon} *${SOURCES[k].name}*\n❌ Could not load right now.${why}`;
+      await reply(`${SOURCES[k].icon} *${SOURCES[k].name}*\n❌ Could not load right now.${why}`);
     }
-  }));
-  return reply(`🎨 *Latest cartoons*\n\n${parts.join('\n\n')}`);
+  }
+  if (!sent) await reply('❌ Could not load any cartoons right now.');
 }
 
 export default [
-  { name: 'cartoon', aliases: ['lkcartoon'], react: '🎨', async run({ reply, args, isOwner }) { const ks = args.length ? pickKeys(args) : ALL; return headlines(reply, ks, ks.length === 1 ? 6 : 3, isOwner); } },
+  { name: 'cartoon', aliases: ['lkcartoon'], react: '🎨', async run({ sock, jid, reply, args, isOwner }) { const ks = args.length ? pickKeys(args) : ALL; return sendCards(sock, jid, reply, ks, ks.length === 1 ? 3 : 1, isOwner); } },
   {
     name: 'cartoonon', adminOnly: true, owner: true, react: '🎨',
     async run({ sock, reply, sessionId, jid, args }) {

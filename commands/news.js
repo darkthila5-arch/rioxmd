@@ -242,6 +242,7 @@ async function enrich(item) {
   }
   const summary = item.summary || (html ? plain(metaOf(html, 'og:description') || metaOf(html, 'description')) : '');
   const image = item.image || (html ? metaOf(html, 'og:image') : '');
+  if (!image) console.log(`News: no og:image on ${item.link}${html ? '' : ' (page could not be opened)'}`);
   let body = item.body || '';
   if (FULL && !body) body = html ? pickCluster(paras(html), item.title, summary) : md ? pickCluster(mdLines(md), item.title, summary) : '';
   return { ...item, image, summary, body };
@@ -254,10 +255,11 @@ async function imageBuffer(url, ref) {
     const headers = { 'user-agent': UA };
     if (ref) { try { headers.referer = new URL(ref).origin + '/'; } catch { /* ref wasn't a URL: no referer */ } }
     const res = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return null;
+    if (!res.ok) { console.log(`News: image download failed (HTTP ${res.status}) ${url}`); return null; }
     const buf = Buffer.from(await res.arrayBuffer());
-    return buf.length > 1000 && buf.length < 6 * 1048576 ? buf : null;
-  } catch { return null; }
+    if (buf.length <= 1000 || buf.length >= 6 * 1048576) { console.log(`News: image wrong size (${buf.length} bytes) ${url}`); return null; }
+    return buf;
+  } catch (err) { console.log(`News: image download error (${err?.message || err}) ${url}`); return null; }
 }
 
 // Some sites repeat the headline inside the description (and add a tagline). Drop that so the post is not the same text twice.
