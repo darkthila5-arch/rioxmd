@@ -539,6 +539,7 @@
       if (name === 'activity') loadAudit(true);
       if (name === 'broadcast') loadBroadcast();
       if (name === 'news') startNews(); else stopNews();
+      if (name === 'cartoon') startCartoon(); else stopCartoon();
       if (name === 'security') loadSecurity();
       if (name === 'logs') startLogs(); else stopLogs();
       if (name === 'server') startSys(); else stopSys();
@@ -948,6 +949,122 @@
       } catch (e) { toast(e.message, true); }
     }));
 
+    /* ----- auto cartoons for groups / channels (same pattern as News, own storage/endpoint) ----- */
+    const CT_FOOTERS = { bot: 'Bot footer', channel: 'Channel / group name', both: 'Bot footer + channel / group name', custom: 'Custom footer' };
+    let ctPicked = new Set(), ctSig = '', ctRefs = new Map(), ctTimer = null, ctBusy = false;
+    const ctChips = (box, picked, list) => {
+      box.replaceChildren(...list.map((s) => {
+        const b = h('button', { class: 'chip', type: 'button', 'aria-pressed': String(picked.has(s.key)) }, `${s.icon} ${s.name}`);
+        b.addEventListener('click', () => { if (picked.has(s.key)) picked.delete(s.key); else picked.add(s.key); b.setAttribute('aria-pressed', String(picked.has(s.key))); });
+        return b;
+      }));
+    };
+    const ctFillNumbers = () => {
+      const sel = $('#ctNum'), keep = sel.value;
+      const linked = all.filter((s) => s.linked);
+      sel.replaceChildren(...(linked.length ? linked : [{ id: '', phone: '' }]).map((s) => h('option', { value: s.id }, s.id ? `Posts from +${s.phone}${isOnline(s) ? '' : ' (offline)'}` : 'No linked number yet')));
+      if (keep && linked.some((s) => s.id === keep)) sel.value = keep;
+      else { const on = linked.find(isOnline); if (on) sel.value = on.id; }
+    };
+    const ctLeft = (it, now) => {
+      if (it.origin === 'command') return ['Added by command · no end date', 'on'];
+      if (!it.until) return ['No end date', 'on'];
+      const ms = it.until - now;
+      if (ms <= 0) return [`Ended ${new Date(it.until).toLocaleDateString()}`, 'warn'];
+      const d = Math.floor(ms / 86400000), hrs = Math.floor((ms % 86400000) / 3600000);
+      return [`${d ? `${d} day${d === 1 ? '' : 's'}` : `${hrs} h`} left (until ${new Date(it.until).toLocaleDateString()})`, 'on'];
+    };
+    const ctStat = (it) => (it.stats.total
+      ? `🎨 ${it.stats.total} sent · ${it.stats.today} today · last ${new Date(it.stats.last).toLocaleTimeString()}${it.stats.lastTitle ? ` — ${it.stats.lastTitle}` : ''}`
+      : '🎨 Nothing sent yet. The next new strip will be posted.');
+    const ctSummary = (d) => {
+      const last = d.poll.last ? new Date(d.poll.last).toLocaleTimeString() : 'not yet';
+      $('#ctSummary').textContent = `🎨 ${d.totals.today} cartoons posted today · ${d.totals.total} in total · ${d.items.filter((i) => !i.expired).length} chat${d.items.filter((i) => !i.expired).length === 1 ? '' : 's'} on · checks every ${d.poll.everyMin} min (last check: ${last})`;
+    };
+    const ctSigOf = (d) => JSON.stringify(d.items.map((i) => [i.id, i.expired, i.online, i.sources, i.footer, i.days, i.until, i.name]));
+    const ctLive = (d) => {
+      ctSummary(d);
+      for (const it of d.items) {
+        const r = ctRefs.get(it.id); if (!r) continue;
+        r.stat.textContent = ctStat(it);
+        r.err.textContent = it.stats.err ? `⚠️ Last post failed (${new Date(it.stats.errAt).toLocaleTimeString()}): ${it.stats.err}` : ''; r.err.hidden = !it.stats.err;
+        const [left] = ctLeft(it, d.now); r.left.textContent = left;
+      }
+    };
+    const drawCartoon = (d) => {
+      if (!ctPicked.size && !$('#ctSrc').childElementCount) ctPicked = new Set(d.sources.map((s) => s.key));
+      if (!$('#ctSrc').childElementCount) ctChips($('#ctSrc'), ctPicked, d.sources);
+      ctFillNumbers(); ctSummary(d);
+      ctSig = ctSigOf(d); ctRefs = new Map();
+      const ul = $('#ctList'); ul.replaceChildren();
+      if (!d.items.length) ul.append(emptyLi('No group or channel added yet.'));
+      const run = async (fn, okText) => { try { drawCartoon(await fn()); if (okText) toast(okText); } catch (e) { toast(e.message, true); } };
+      for (const it of d.items) {
+        const cmd = it.origin === 'command';
+        const [left, tone] = ctLeft(it, d.now);
+        const names = it.sources.map((k) => (d.sources.find((s) => s.key === k) || { name: k }).name).join(', ');
+        const who = it.phone ? `+${it.phone}${it.online ? '' : ' (offline)'}` : 'number removed';
+        const li = h('li', { class: 'nwitem', style: 'flex-direction:column;align-items:stretch;gap:8px;padding:12px 0' });
+        const top = h('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:12px' },
+          h('span', { class: 'txt' }, h('b', {}, `${it.kind === 'channel' ? '📢' : '👥'} ${it.name || it.jid}`), h('small', {}, `${names} · ${CT_FOOTERS[it.footer.mode] || 'Bot footer'}${it.footer.mode === 'custom' && it.footer.custom ? `: ${it.footer.custom}` : ''} · ${who}`)),
+          h('span', { class: `pill ${tone}` }, it.expired ? 'Ended' : cmd ? 'Command' : 'On'));
+        const leftEl = h('small', { class: 'meta' }, left);
+        const statEl = h('small', { class: 'meta' }, ctStat(it));
+        const errEl = h('small', { class: 'meta', style: 'color:var(--bad,#e5484d)' }, it.stats.err ? `⚠️ Last post failed (${new Date(it.stats.errAt).toLocaleTimeString()}): ${it.stats.err}` : ''); errEl.hidden = !it.stats.err;
+        ctRefs.set(it.id, { stat: statEl, err: errEl, left: leftEl });
+        const picked = new Set(it.sources);
+        const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Cartoon sources' });
+        ctChips(chips, picked, d.sources);
+        const foot = h('select', { 'aria-label': 'Footer' }, ...Object.entries(CT_FOOTERS).map(([v, t]) => h('option', { value: v }, `Footer: ${t}`)));
+        foot.value = it.footer.mode;
+        const custom = h('input', { type: 'text', maxlength: '120', placeholder: 'Your own footer text', value: it.footer.custom || '', 'aria-label': 'Custom footer text' });
+        const cbox = h('div', { class: 'field sm' }, custom); cbox.hidden = foot.value !== 'custom';
+        foot.addEventListener('change', () => { cbox.hidden = foot.value !== 'custom'; });
+        const days = h('input', { type: 'number', inputmode: 'numeric', min: '1', max: '3650', step: '1', placeholder: 'New number of days from today (empty = keep, 0 = no end)', 'aria-label': 'Days from today' });
+        const save = h('button', { class: 'btn sm', type: 'button' }, 'Save');
+        const editor = h('div', { class: 'stack nwedit', hidden: true }, chips, h('div', { class: 'field sm' }, foot), cbox, h('div', { class: 'field sm' }, days), h('div', { class: 'actions' }, save));
+        save.addEventListener('click', busy(save, () => run(() => {
+          const body = { sources: [...picked] };
+          if (!cmd || foot.value !== (it.footer.mode || 'bot') || (foot.value === 'custom' && custom.value !== (it.footer.custom || ''))) { body.footer = foot.value; body.custom = custom.value; }
+          if (days.value.trim() !== '') body.days = Number(days.value);
+          return api('PATCH', `/api/admin/cartoon/${encodeURIComponent(it.id)}`, body);
+        }, 'Saved.')));
+        const edit = h('button', { class: 'btn alt sm', type: 'button' }, 'Edit');
+        edit.addEventListener('click', () => { editor.hidden = !editor.hidden; });
+        const del = h('button', { class: 'btn danger sm', type: 'button' }, 'Remove');
+        del.addEventListener('click', busy(del, async () => {
+          if (!(await ask({ title: 'Remove this chat?', body: `${it.name || it.jid} stops getting cartoons right away.`, ok: 'Remove', danger: true }))) return;
+          await run(() => api('DELETE', `/api/admin/cartoon/${encodeURIComponent(it.id)}`), 'Removed.');
+        }));
+        li.append(top, leftEl, statEl, errEl, h('div', { class: 'actions', style: 'display:flex;gap:8px;flex-wrap:wrap' }, edit, del), editor);
+        ul.append(li);
+      }
+    };
+    async function loadCartoon() { try { if (!all.length) await refresh(); drawCartoon(await api('GET', '/api/admin/cartoon')); } catch (e) { toast(e.message, true); } }
+    async function pollCartoon() { // runs every few seconds while the Cartoon tab is open
+      if (ctBusy) return; ctBusy = true;
+      try {
+        const d = await api('GET', '/api/admin/cartoon');
+        const editing = [...$('#ctList').querySelectorAll('.nwedit')].some((e) => !e.hidden);
+        if (ctSigOf(d) !== ctSig && !editing) drawCartoon(d); else ctLive(d);
+      } catch (e) { if (e.status === 401) stopCartoon(); } finally { ctBusy = false; }
+    }
+    const startCartoon = () => { stopCartoon(); loadCartoon(); ctTimer = setInterval(pollCartoon, 5000); };
+    const stopCartoon = () => { clearInterval(ctTimer); ctTimer = null; };
+    $('#ctFooter').addEventListener('change', () => { $('#ctCustomBox').hidden = $('#ctFooter').value !== 'custom'; });
+    $('#ctAdd').addEventListener('click', busy($('#ctAdd'), async () => {
+      const link = $('#ctLink').value.trim();
+      if (!link) { toast('Paste the group link, channel link or jid first.', true); return; }
+      if (!ctPicked.size) { toast('Pick at least one cartoon source.', true); return; }
+      try {
+        const r = await api('POST', '/api/admin/cartoon', { link, sid: $('#ctNum').value, sources: [...ctPicked], days: $('#ctDays').value.trim() === '' ? null : Number($('#ctDays').value), footer: $('#ctFooter').value, custom: $('#ctCustom').value });
+        $('#ctLink').value = ''; $('#ctDays').value = '';
+        drawCartoon(r);
+        if (r.notified) toast(r.renewed ? 'Already in the list: updated, started again and the chat was told.' : 'Added. The chat was told that cartoons are on.');
+        else toast(`Added, but the message could not be sent there${r.notifyError ? ` (${r.notifyError})` : ''}. Check that this number can post in that chat.`, true);
+      } catch (e) { toast(e.message, true); }
+    }));
+
     /* ----- live logs ----- */
     let logSince = 0, logLevel = 'all', logPaused = false, logTimer = null, logDebounce, logBusy = false;
     const LOG_MAX_NODES = 700;
@@ -1034,7 +1151,7 @@
 
     $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('.tab'); if (b) showTab(b.dataset.tab); });
     const fromHash = location.hash.slice(1);
-    if (['overview', 'numbers', 'channels', 'news', 'activity', 'broadcast', 'logs', 'security', 'backup', 'insights', 'commands', 'analytics', 'server', 'notices'].includes(fromHash)) showTab(fromHash);
+    if (['overview', 'numbers', 'channels', 'news', 'cartoon', 'activity', 'broadcast', 'logs', 'security', 'backup', 'insights', 'commands', 'analytics', 'server', 'notices'].includes(fromHash)) showTab(fromHash);
     $('#detailClose').addEventListener('click', closeDetail);
     $('#scrim').addEventListener('click', closeDetail);
     $('#bbActions').addEventListener('click', () => { $('#bulk').hidden = false; lock(); });

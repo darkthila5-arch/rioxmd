@@ -246,10 +246,14 @@ async function enrich(item) {
   if (FULL && !body) body = html ? pickCluster(paras(html), item.title, summary) : md ? pickCluster(mdLines(md), item.title, summary) : '';
   return { ...item, image, summary, body };
 }
-async function imageBuffer(url) {
+// Picture CDNs (cdn.hirunews.lk and friends) commonly refuse hot-linked image requests with no Referer - it has
+// to look like the browser came from the article page, or they 403 and the post goes out as text only, no picture.
+async function imageBuffer(url, ref) {
   if (!url) return null;
   try {
-    const res = await fetch(url, { headers: { 'user-agent': UA }, signal: AbortSignal.timeout(10000) });
+    const headers = { 'user-agent': UA };
+    if (ref) { try { headers.referer = new URL(ref).origin + '/'; } catch { /* ref wasn't a URL: no referer */ } }
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
     if (!res.ok) return null;
     const buf = Buffer.from(await res.arrayBuffer());
     return buf.length > 1000 && buf.length < 6 * 1048576 ? buf : null;
@@ -568,7 +572,7 @@ async function poll() {
       if (first || !wants[key]?.length) continue;
       for (const item of fresh.slice(0, MAX_PER_CYCLE).reverse()) { // oldest first
         const full = await enrich(item);
-        const img = await imageBuffer(full.image);
+        const img = await imageBuffer(full.image, full.link);
         for (const t of wants[key]) {
           try { await post(t.sock, t.jid, key, full, img, footerOf(t.t)); noteStat(t.sid, t.jid, true, full.title); } catch (err) { console.error(`News post to ${t.jid} failed:`, err?.message || err); noteStat(t.sid, t.jid, false, err?.message || 'could not post'); }
           await sleep(1500); // slow and steady: bulk posting is what gets numbers banned
