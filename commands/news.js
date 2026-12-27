@@ -237,12 +237,15 @@ async function enrich(item) {
   if (item.image && item.body) return item; // the feed already had everything
   let html = '', md = '';
   try { html = await fetchText(item.link, 10000); }
-  catch { // the site refuses this server: let a public reader service open the story page instead
-    if (FULL) { try { md = await fetchText(`https://r.jina.ai/${item.link}`, 20000); } catch { /* summary only */ } }
+  catch (err) { // the site refuses this server: let a public reader service open the story page instead
+    console.log(`News: could not open ${item.link} (${err?.message || err})`);
+    if (FULL) { try { md = await fetchText(`https://r.jina.ai/${item.link}`, 20000); } catch (err2) { console.log(`News: reader could not open ${item.link} either (${err2?.message || err2})`); } }
   }
   const summary = item.summary || (html ? plain(metaOf(html, 'og:description') || metaOf(html, 'description')) : '');
-  const image = item.image || (html ? metaOf(html, 'og:image') : '');
-  if (!image) console.log(`News: no og:image on ${item.link}${html ? '' : ' (page could not be opened)'}`);
+  // The direct page usually has the real og:image; when only the reader proxy got through, fall back to the
+  // first picture it saw (its markdown renders one as a bare image link before the article text).
+  const image = item.image || (html ? metaOf(html, 'og:image') : '') || (md ? (md.match(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/) || [])[1] || '' : '');
+  if (!image) console.log(`News: no og:image on ${item.link}${html ? '' : md ? ' (fell back to reader, still no picture)' : ' (page could not be opened)'}`);
   let body = item.body || '';
   if (FULL && !body) body = html ? pickCluster(paras(html), item.title, summary) : md ? pickCluster(mdLines(md), item.title, summary) : '';
   return { ...item, image, summary, body };
