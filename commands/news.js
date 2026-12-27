@@ -66,15 +66,15 @@ const dec = (s) => String(s || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').
 const plain = (s) => dec(String(s || '').replace(/<[^>]*>/g, ' ')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 const keyOf = (title) => title.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, '').slice(0, 90); // same story = same key, whichever feed it came from
 
-// Google News gets hit once per source every poll cycle; after a 429 it stays rate-limited for a while,
-// so back off for all sources instead of hammering it again every 3 minutes.
-let gnewsCooldownUntil = 0;
+// Google News gets hit once per source every poll cycle; after a 429 it stays rate-limited for a while, so back
+// off - per search query, so one rate-limited source doesn't also block every other source's own request.
+const gnewsCooldown = new Map();
 async function fetchText(url, ms = 15000) {
   const isGoogle = url.includes('news.google.com');
-  if (isGoogle && Date.now() < gnewsCooldownUntil) throw new Error(`HTTP 429 (cached, retry after ${new Date(gnewsCooldownUntil).toISOString()})`);
+  if (isGoogle && Date.now() < (gnewsCooldown.get(url) || 0)) throw new Error('HTTP 429 (cached)');
   const res = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html,application/rss+xml,application/xml,*/*', 'accept-language': 'en-US,en;q=0.9,si;q=0.8', referer: new URL(url).origin + '/' }, signal: AbortSignal.timeout(ms), redirect: 'follow' });
   if (!res.ok) {
-    if (isGoogle && res.status === 429) gnewsCooldownUntil = Date.now() + 10 * 60 * 1000; // back off 10 min
+    if (isGoogle && res.status === 429) gnewsCooldown.set(url, Date.now() + 10 * 60 * 1000); // back off 10 min
     throw new Error(`HTTP ${res.status}`);
   }
   return res.text();

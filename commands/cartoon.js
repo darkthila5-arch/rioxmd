@@ -18,11 +18,8 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const POLL_MS = Math.max(1, Number(process.env.CARTOON_POLL_MIN || 5)) * 60 * 1000;
 const MAX_PER_CYCLE = 3; // never flood the chats: at most 3 new cartoons per source per check
 
-// Plain "site:x.lk cartoon" matches ANY page that merely mentions the word "cartoon" (directory listings, unrelated
-// articles, ...), which is how junk ended up getting posted as if it were a real strip. inurl: + the Sinhala word
-// (the papers' own category name) narrows it to pages that are actually about cartoons.
 const gnews = (site, extra = 'cartoon') => `https://news.google.com/rss/search?q=${encodeURIComponent(`site:${site} ${extra}`)}&hl=si&gl=LK&ceid=LK:si`;
-// Obvious non-cartoon junk that still matches a loose "site: cartoon" search (seen in production: directory
+// Obvious non-cartoon junk that can still match a loose "site: cartoon" search (seen in production: directory
 // listings, random unrelated articles). Google News is only a last resort for sources with no real scraper, so
 // anything that looks like this gets dropped rather than posted as if it were today's strip.
 const JUNK_TITLE = /index of\b|directory listing|wp-content|wp-admin|page not found|not found\b|403 forbidden|404 error/i;
@@ -30,13 +27,13 @@ const JUNK_TITLE = /index of\b|directory listing|wp-content|wp-admin|page not fo
 const SOURCES = {
   lankadeepa: { name: 'LANKADEEPA CARTOON', icon: '🖊️', feeds: [
     { html: 'https://www.lankadeepa.lk/cartoon/18', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?lankadeepa\.lk)?\/cartoon\/[^"']+?\/18-(\d+))["'][^>]*>([\s\S]{0,200}?)<\/a>/gi },
-    gnews('lankadeepa.lk', 'inurl:cartoon')] },
+    gnews('lankadeepa.lk')] },
   divaina: { name: 'DIVAINA CARTOON', icon: '🖌️', feeds: [
     { html: 'https://www.divaina.lk/cartoons', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?divaina\.lk)?\/cartoons\/(\d+))["'][^>]*>([\s\S]{0,200}?)<\/a>/gi },
-    gnews('divaina.lk', 'inurl:cartoons')] },
+    gnews('divaina.lk')] },
   // Could not be scraped directly from here (the site blocks automated fetches); Google News is the only source for now.
-  dinamina: { name: 'DINAMINA CARTOON', icon: '🖍️', feeds: [gnews('dinamina.lk', 'කාටූන්')] },
-  mawbima: { name: 'MAWBIMA CARTOON', icon: '✏️', feeds: [gnews('mawbima.lk', 'කාටූන්')] }
+  dinamina: { name: 'DINAMINA CARTOON', icon: '🖍️', feeds: [gnews('dinamina.lk')] },
+  mawbima: { name: 'MAWBIMA CARTOON', icon: '✏️', feeds: [gnews('mawbima.lk')] }
 };
 const ALL = Object.keys(SOURCES);
 
@@ -44,14 +41,15 @@ const clip = (s, n) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); 
 const dec = (s) => String(s || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
 const plain = (s) => dec(String(s || '').replace(/<[^>]*>/g, ' ')).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 
-// Google News gets hit per source every poll cycle; back off for a while after a 429 instead of hammering it again.
-let gnewsCooldownUntil = 0;
+// Google News gets hit per source every poll cycle; back off for a while after a 429 - per search query, so one
+// rate-limited source doesn't also block the other three until their own request actually fails.
+const gnewsCooldown = new Map();
 async function fetchText(url, ms = 15000) {
   const isGoogle = url.includes('news.google.com');
-  if (isGoogle && Date.now() < gnewsCooldownUntil) throw new Error('HTTP 429 (cached)');
+  if (isGoogle && Date.now() < (gnewsCooldown.get(url) || 0)) throw new Error('HTTP 429 (cached)');
   const res = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html,application/rss+xml,application/xml,*/*', 'accept-language': 'en-US,en;q=0.9,si;q=0.8', referer: new URL(url).origin + '/' }, signal: AbortSignal.timeout(ms), redirect: 'follow' });
   if (!res.ok) {
-    if (isGoogle && res.status === 429) gnewsCooldownUntil = Date.now() + 10 * 60 * 1000;
+    if (isGoogle && res.status === 429) gnewsCooldown.set(url, Date.now() + 10 * 60 * 1000);
     throw new Error(`HTTP ${res.status}`);
   }
   return res.text();
@@ -411,18 +409,21 @@ if (!globalThis.__rioCartoonTimer) {
 }
 
 /* ---------- commands ---------- */
-async function headlines(reply, keys, n) {
+async function headlines(reply, keys, n, showWhy = false) {
   const parts = await Promise.all(keys.map(async (k) => {
     try {
       const items = (await latest(k)).slice(0, n);
       return [`${SOURCES[k].icon} *${SOURCES[k].name}*`, ...items.map((i, x) => `${x + 1}. ${clip(i.title, 100)}\n   ${i.link}`)].join('\n');
-    } catch { return `${SOURCES[k].icon} *${SOURCES[k].name}*\n❌ Could not load right now.`; }
+    } catch (err) {
+      const why = showWhy ? `\n_${clip(String(err?.message || err).replace(/https?:\/\/(www\.)?/g, '').split(' | ').map((x) => clip(x, 70)).join('\n'), 500)}_` : ''; // owner only: which address failed and why
+      return `${SOURCES[k].icon} *${SOURCES[k].name}*\n❌ Could not load right now.${why}`;
+    }
   }));
   return reply(`🎨 *Latest cartoons*\n\n${parts.join('\n\n')}`);
 }
 
 export default [
-  { name: 'cartoon', aliases: ['lkcartoon'], react: '🎨', async run({ reply, args }) { const ks = args.length ? pickKeys(args) : ALL; return headlines(reply, ks, ks.length === 1 ? 6 : 3); } },
+  { name: 'cartoon', aliases: ['lkcartoon'], react: '🎨', async run({ reply, args, isOwner }) { const ks = args.length ? pickKeys(args) : ALL; return headlines(reply, ks, ks.length === 1 ? 6 : 3, isOwner); } },
   {
     name: 'cartoonon', adminOnly: true, owner: true, react: '🎨',
     async run({ sock, reply, sessionId, jid, args }) {
