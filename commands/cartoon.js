@@ -35,9 +35,34 @@ const JUNK_TITLE = /index of\b|directory listing|wp-content|wp-admin|page not fo
 // the actual headline text; there is also a second, image-only <a> around the thumbnail (same link, no heading)
 // which this skips by requiring the heading. Targeting the heading directly - instead of "whatever text is in the
 // anchor" - also sidesteps the img alt text ("Lead lesa story", a placeholder, not a title) sitting next to it.
+// The article page's <meta property="og:image"> turned out to be the site's generic logo, not the actual strip
+// (confirmed: the bot posted that same logo for every cartoon), so the picture has to come from the listing page
+// itself - it's right there as the <img> inside the same <article>, just in a different child <a> than the title
+// for the non-lead items. Grabbing title + image together per <article> block, rather than per <a>, covers both.
+function parseLankadeepa(page, base) {
+  const out = [], seen = new Set();
+  for (const b of page.matchAll(/<article class=["']cat-(?:lead-story|list-item)[^"']*["'][^>]*>([\s\S]*?)<\/article>/gi)) {
+    const block = b[1];
+    const hrefM = block.match(/<a[^>]+href=["']([^"']*\/cartoon\/[^"'?#]+)["']/i);
+    const titleM = block.match(/<h[23][^>]+class=["'][^"']*cat-(?:lead|item)-title[^"']*["'][^>]*>([\s\S]*?)<\/h[23]>/i);
+    if (!hrefM || !titleM) continue;
+    let link = dec(hrefM[1]).trim();
+    if (link.startsWith('/')) link = new URL(link, base).toString();
+    if (seen.has(link)) continue;
+    const title = plain(titleM[1]);
+    if (!title) continue;
+    seen.add(link);
+    const imgM = block.match(/<img[^>]+src=["']([^"']+)["']/i);
+    let image = imgM ? dec(imgM[1]).trim() : '';
+    if (image.startsWith('//')) image = `https:${image}`; else if (image.startsWith('/')) image = new URL(image, base).toString();
+    out.push({ id: `l${Buffer.from(link).toString('base64url').slice(0, 48)}`, title, link, image });
+  }
+  return out;
+}
+
 const SOURCES = {
   lankadeepa: { name: 'LANKADEEPA CARTOON', icon: '🖊️', feeds: [
-    { html: 'https://www.lankadeepa.lk/cartoon/18', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?lankadeepa\.lk)?\/cartoon\/[^"'?#]+)["'][^>]*>[\s\S]{0,400}?<h[23][^>]+class=["'][^"']*cat-(?:lead|item)-title[^"']*["'][^>]*>([\s\S]*?)<\/h[23]>/gi },
+    { html: 'https://www.lankadeepa.lk/cartoon/18', custom: parseLankadeepa },
     gnews('lankadeepa.lk')] },
   // divaina.lk answered every direct request with HTTP 403 in production (blocked for this server specifically -
   // my own test fetch of the same page worked fine, so it isn't a regex problem); kept here in case that changes.
@@ -120,7 +145,7 @@ async function latest(key) {
     const f = feeds[i], url = feedUrl(f);
     try {
       const body = await fetchText(url);
-      const items = typeof f === 'string' ? parseFeed(body) : parseHtml(body, f);
+      const items = typeof f === 'string' ? parseFeed(body) : f.custom ? f.custom(body, url) : parseHtml(body, f);
       if (items.length) return items.slice(0, 15);
       errs.push(`${url}: no stories`);
     } catch (err) { errs.push(`${url}: ${err?.message || err}`); }
