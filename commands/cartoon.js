@@ -6,8 +6,14 @@
 //   .cartoonadd <group link | channel link | jid> [sources]   add a group or WhatsApp channel from anywhere
 //   .cartoonoff   .cartoondel <target>   .cartoonlist
 // The bot checks each paper's cartoon page every few minutes and posts every NEW strip (picture + title + link) to the chats you added.
-// NOTE: dinamina.lk and mawbima.lk currently block automated fetches more aggressively than the other two, so for
-// those two sources Google News is the only fallback for now; lankadeepa.lk and divaina.lk scrape their own page directly.
+// NOTE (2026-12-27):
+//  - lankadeepa.lk: confirmed working against the site's real page source - matches cat-lead-title (today's 2
+//    leads) and cat-item-title (the list below) headings specifically, so it's immune to the page-number
+//    pagination links and the "Lead lesa story"/"Lesa story" placeholder alt text sitting next to them.
+//  - divaina.lk: answers every direct request from this server with HTTP 403 (works fine from elsewhere) - not
+//    something a better regex can fix.
+//  - dinamina.lk / mawbima.lk: block direct fetches, and Google News has no real "cartoon" results for either, so
+//    these two will mostly say "could not load" until a real way to reach them turns up.
 // Env: CARTOON_POLL_MIN = minutes between checks (default 5)
 import crypto from 'node:crypto';
 import { PREFIX, TIMEZONE, sessions, sleep } from '../lib/config.js';
@@ -24,12 +30,14 @@ const gnews = (site, extra = 'cartoon') => `https://news.google.com/rss/search?q
 // anything that looks like this gets dropped rather than posted as if it were today's strip.
 const JUNK_TITLE = /index of\b|directory listing|wp-content|wp-admin|page not found|not found\b|403 forbidden|404 error/i;
 
-// lankadeepa's real markup didn't match the first regex ("no stories" in production - the page loads fine, it
-// just found zero links), so this one is deliberately loose: any href under /cartoon/ that isn't the bare
-// category page itself, whatever the exact slug/id format turns out to be.
+// Confirmed from the real page source (2026-12-27): each strip's <a href="/cartoon/<slug>/18-<id>"> wraps either
+// <h2 class="cat-lead-title"> (today's 2 lead strips) or <h3 class="cat-item-title"> (the list below them) with
+// the actual headline text; there is also a second, image-only <a> around the thumbnail (same link, no heading)
+// which this skips by requiring the heading. Targeting the heading directly - instead of "whatever text is in the
+// anchor" - also sidesteps the img alt text ("Lead lesa story", a placeholder, not a title) sitting next to it.
 const SOURCES = {
   lankadeepa: { name: 'LANKADEEPA CARTOON', icon: '🖊️', feeds: [
-    { html: 'https://www.lankadeepa.lk/cartoon/18', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?lankadeepa\.lk)?\/cartoon\/[^"'?#]+)["'][^>]*>([\s\S]{0,200}?)<\/a>/gi, skip: /^\/cartoon\/?(18)?\/?$/ },
+    { html: 'https://www.lankadeepa.lk/cartoon/18', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?lankadeepa\.lk)?\/cartoon\/[^"'?#]+)["'][^>]*>[\s\S]{0,400}?<h[23][^>]+class=["'][^"']*cat-(?:lead|item)-title[^"']*["'][^>]*>([\s\S]*?)<\/h[23]>/gi },
     gnews('lankadeepa.lk')] },
   // divaina.lk answered every direct request with HTTP 403 in production (blocked for this server specifically -
   // my own test fetch of the same page worked fine, so it isn't a regex problem); kept here in case that changes.
