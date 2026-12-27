@@ -18,18 +18,25 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const POLL_MS = Math.max(1, Number(process.env.CARTOON_POLL_MIN || 5)) * 60 * 1000;
 const MAX_PER_CYCLE = 3; // never flood the chats: at most 3 new cartoons per source per check
 
-const gnews = (site) => `https://news.google.com/rss/search?q=${encodeURIComponent(`site:${site} cartoon`)}&hl=si&gl=LK&ceid=LK:si`;
+// Plain "site:x.lk cartoon" matches ANY page that merely mentions the word "cartoon" (directory listings, unrelated
+// articles, ...), which is how junk ended up getting posted as if it were a real strip. inurl: + the Sinhala word
+// (the papers' own category name) narrows it to pages that are actually about cartoons.
+const gnews = (site, extra = 'cartoon') => `https://news.google.com/rss/search?q=${encodeURIComponent(`site:${site} ${extra}`)}&hl=si&gl=LK&ceid=LK:si`;
+// Obvious non-cartoon junk that still matches a loose "site: cartoon" search (seen in production: directory
+// listings, random unrelated articles). Google News is only a last resort for sources with no real scraper, so
+// anything that looks like this gets dropped rather than posted as if it were today's strip.
+const JUNK_TITLE = /index of\b|directory listing|wp-content|wp-admin|page not found|not found\b|403 forbidden|404 error/i;
 
 const SOURCES = {
   lankadeepa: { name: 'LANKADEEPA CARTOON', icon: '🖊️', feeds: [
     { html: 'https://www.lankadeepa.lk/cartoon/18', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?lankadeepa\.lk)?\/cartoon\/[^"']+?\/18-(\d+))["'][^>]*>([\s\S]{0,200}?)<\/a>/gi },
-    gnews('lankadeepa.lk')] },
+    gnews('lankadeepa.lk', 'inurl:cartoon')] },
   divaina: { name: 'DIVAINA CARTOON', icon: '🖌️', feeds: [
     { html: 'https://www.divaina.lk/cartoons', re: /<a[^>]+href=["']((?:https?:\/\/(?:www\.)?divaina\.lk)?\/cartoons\/(\d+))["'][^>]*>([\s\S]{0,200}?)<\/a>/gi },
-    gnews('divaina.lk')] },
+    gnews('divaina.lk', 'inurl:cartoons')] },
   // Could not be scraped directly from here (the site blocks automated fetches); Google News is the only source for now.
-  dinamina: { name: 'DINAMINA CARTOON', icon: '🖍️', feeds: [gnews('dinamina.lk')] },
-  mawbima: { name: 'MAWBIMA CARTOON', icon: '✏️', feeds: [gnews('mawbima.lk')] }
+  dinamina: { name: 'DINAMINA CARTOON', icon: '🖍️', feeds: [gnews('dinamina.lk', 'කාටූන්')] },
+  mawbima: { name: 'MAWBIMA CARTOON', icon: '✏️', feeds: [gnews('mawbima.lk', 'කාටූන්')] }
 };
 const ALL = Object.keys(SOURCES);
 
@@ -79,6 +86,7 @@ function parseFeed(xml) {
     let link = get('link') || (b.match(/<link[^>]+href=["']([^"']+)/i) || [])[1] || '';
     link = decodeGoogle(dec(link).trim());
     if (!title || !link) continue;
+    if (JUNK_TITLE.test(title)) continue; // not an actual cartoon strip, just a page that happened to match the search
     const raw = get('description');
     const image = (raw.match(/<img[^>]+src=["']([^"']+)/i) || [])[1] || '';
     items.push({ id: `g${Buffer.from(link).toString('base64url').slice(0, 40)}`, title, link, image: /^https?:\/\//i.test(image) ? dec(image) : '' });
@@ -86,19 +94,20 @@ function parseFeed(xml) {
   return items;
 }
 
-const working = {};
+// Unlike news.js, this never "sticks" to whichever feed worked last: feed 0 is always the real scraper and the
+// rest (Google News) are only a fallback for THIS cycle. Sticking to Google News once it ever answered is exactly
+// how a working scraper permanently got replaced by unrelated search results in production - this self-heals instead.
 const warned = new Set();
 const feedUrl = (f) => (typeof f === 'string' ? f : f.html);
 async function latest(key) {
   const feeds = SOURCES[key].feeds;
-  const order = [...new Set([working[key] ?? 0, ...feeds.keys()])];
   const errs = [];
-  for (const i of order) {
+  for (let i = 0; i < feeds.length; i++) {
     const f = feeds[i], url = feedUrl(f);
     try {
       const body = await fetchText(url);
       const items = typeof f === 'string' ? parseFeed(body) : parseHtml(body, f);
-      if (items.length) { if (working[key] !== i) { working[key] = i; console.log(`Cartoon: ${key} uses ${url}`); } return items.slice(0, 15); }
+      if (items.length) return items.slice(0, 15);
       errs.push(`${url}: no stories`);
     } catch (err) { errs.push(`${url}: ${err?.message || err}`); }
     if (!warned.has(url)) { warned.add(url); console.log(`Cartoon: ${key} source skipped - ${errs[errs.length - 1]}`); }
