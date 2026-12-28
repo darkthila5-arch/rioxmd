@@ -70,9 +70,10 @@ function paper(name, icon, site, { pages = [`https://www.${site}/`], link } = {}
   const re = new RegExp(`<a[^>]+href=["']((?:https?:\\/\\/(?:www\\.)?${host})?\\/${link || '(?!wp-content|category|tag|page)[^"\'#]*?\\d{4,}[^"\'#]*'})["'][^>]*>([\\s\\S]{0,600}?)<\\/a>`, 'gi');
   return { name, icon, paper: true, feeds: [
     `https://www.${site}/feed/`, `https://www.${site}/rss`,
-    ...pages.map((p) => html(p, re)),
-    ...pages.map((p) => ({ ...html(p, re), via: true })),
-    gnews(site, '7d')] };
+    ...pages.map((p) => ({ ...html(p, re), head: true })),
+    ...pages.map((p) => ({ ...html(p, re), head: true, via: true })),
+    gnews(site, '14d'),
+    `https://news.google.com/rss/search?q=${encodeURIComponent(`site:${site} when:14d`)}&hl=en-LK&gl=LK&ceid=LK:en`] };
 }
 Object.assign(SOURCES, {
   lankadeepa: paper('ලංකාදීප', '📕', 'lankadeepa.lk', { pages: ['https://www.lankadeepa.lk/latest-news/1'], link: 'latest_news\\/[^"\'#]+\\/1-\\d+' }),
@@ -95,9 +96,13 @@ const keyOf = (title) => title.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ''
 // Google News gets hit once per source every poll cycle; after a 429 it stays rate-limited for a while, so back
 // off - per search query, so one rate-limited source doesn't also block every other source's own request.
 const gnewsCooldown = new Map();
+const GOOGLE_GAP_MS = Number(process.env.NEWS_GOOGLE_GAP_MS || 4000);
+let googleQueue = Promise.resolve();
+const googleTurn = () => { const turn = googleQueue; googleQueue = turn.then(() => sleep(GOOGLE_GAP_MS)); return turn; };
 async function fetchText(url, ms = 15000) {
   const isGoogle = url.includes('news.google.com');
   if (isGoogle && Date.now() < (gnewsCooldown.get(url) || 0)) throw new Error('HTTP 429 (cached)');
+  if (isGoogle) await googleTurn();
   const res = await fetch(url, { headers: { 'user-agent': UA, accept: 'text/html,application/rss+xml,application/xml,*/*', 'accept-language': 'en-US,en;q=0.9,si;q=0.8', referer: new URL(url).origin + '/' }, signal: AbortSignal.timeout(ms), redirect: 'follow' });
   if (!res.ok) {
     if (isGoogle && res.status === 429) gnewsCooldown.set(url, Date.now() + 10 * 60 * 1000); // back off 10 min
@@ -116,12 +121,19 @@ function decodeGoogle(link) {
   } catch { /* keep the Google link */ }
   return link;
 }
+function headOf(inner) {
+  const h = String(inner).match(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/i);
+  if (h) return h[1];
+  const parts = String(inner).split(/<\/?(?:p|div|br|li)\b[^>]*>/i);
+  return parts.find((x) => plain(x).length >= 15) || inner;
+}
 function parseHtml(page, f) {
   const out = [], seen = new Set();
   for (const m of String(page).matchAll(f.re)) {
     let link = dec(m[1]).trim();
     if (link.startsWith('/')) link = new URL(link, f.html).toString();
-    const title = f.clean ? f.clean(plain(m[2])) : plain(m[2]);
+    const raw = f.head ? headOf(m[2]) : m[2];
+    const title = f.clean ? f.clean(plain(raw)) : plain(raw);
     if (title.length < 15 || seen.has(link)) continue; // short anchors are menu items, not headlines
     seen.add(link);
     out.push({ id: keyOf(title), title, link, summary: '', image: '' });
@@ -254,7 +266,8 @@ async function latest(key) {
       if (ok.length) { if (working[key] !== i) { working[key] = i; console.log(`News: ${key} uses ${url}`); } return ok.slice(0, 15); }
       errs.push(`${url}: no stories`);
     } catch (err) { errs.push(`${url}: ${err?.message || err}`); }
-    if (!warned.has(url)) { warned.add(url); console.log(`News: ${key} source skipped - ${errs[errs.length - 1]}`); } // logged once per source
+    const tag = f.via ? `${url} (reader)` : url;
+    if (!warned.has(tag)) { warned.add(tag); console.log(`News: ${key} source skipped${f.via ? ' (reader)' : ''} - ${errs[errs.length - 1]}`); } // logged once per source
   }
   throw new Error(errs.join(' | '));
 }
@@ -299,6 +312,8 @@ async function enrich(item) {
   let image = HIRU_LINK.test(item.link) ? await hiruImage(item.link, html, md) : item.image || (html ? metaOf(html, 'og:image') : '') || (md ? (md.match(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/) || [])[1] || '' : '');
   if (/logo|default[-_]?image|placeholder/i.test(image)) image = ''; // a site logo is not the story photo
   if (!image) console.log(`News: no og:image on ${item.link}${html ? '' : md ? ' (fell back to reader, still no picture)' : ' (page could not be opened)'}`);
+  const ogTitle = html && /(?:lankadeepa|ada|divaina|dinamina|mawbima|silumina|resa|aruna)\.lk\//i.test(item.link) ? plain(metaOf(html, 'og:title')) : '';
+  if (ogTitle.length >= 10) item = { ...item, title: ogTitle };
   let body = item.body || '';
   if (FULL && !body) body = html ? pickCluster(paras(html), item.title, summary) : md ? pickCluster(mdLines(md), item.title, summary) : '';
   return { ...item, image, summary, body };
