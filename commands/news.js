@@ -46,7 +46,9 @@ const SOURCES = {
     wpjson('https://www.itnnews.lk/wp-json/wp/v2/posts?per_page=15&_embed=wp:featuredmedia&_fields=title,link,excerpt,_links,_embedded'),
     html('https://www.itnnews.lk/', /<a[^>]+href=["'](https?:\/\/(?:www\.)?itnnews\.lk\/\d{4}\/\d{2}\/\d{2}\/[^"']+)["'][^>]*>([\s\S]{0,400}?)<\/a>/gi),
     reader('https://www.itnnews.lk/', 'itnnews\\.lk'),
-    gnews('itnnews.lk')] },
+    { ...html('https://www.itnnews.lk/', /<a[^>]+href=["'](https?:\/\/(?:www\.)?itnnews\.lk\/\d{4}\/\d{2}\/\d{2}\/[^"']+)["'][^>]*>([\s\S]{0,400}?)<\/a>/gi), via: true },
+    gnews('itnnews.lk'),
+    'https://news.google.com/rss/search?q=site%3Aitnnews.lk+when%3A3d&hl=en-LK&gl=LK&ceid=LK:en'] },
   swarna: { name: 'SWARNAVAHINI NEWS', icon: '🟡', feeds: [
     'https://swarnavahininews.lk/feed/',
     wpjson('https://swarnavahininews.lk/wp-json/wp/v2/posts?per_page=15&_embed=wp:featuredmedia&_fields=title,link,excerpt,_links,_embedded'),
@@ -59,7 +61,31 @@ const SOURCES = {
       html(LANG === 'si' ? 'https://sinhala.newsfirst.lk/latest-news' : 'https://english.newsfirst.lk/latest-news', /<a[^>]+href=["']((?:https?:\/\/(?:[a-z]+\.)?newsfirst\.lk)?\/\d{4}\/\d{1,2}\/\d{1,2}\/[^"'?#]+)["'][^>]*>([\s\S]{0,2500}?)<\/a>/gi, nfTitle),
       gnews('newsfirst.lk', '2d')] }
 };
-const ALL = Object.keys(SOURCES);
+
+/* ---------- newspapers: same engine as news, but their own commands and their own chat list ---------- */
+// Each paper is tried in turn: its own feed, its home page, the home page through the reader service, then Google News.
+function paper(name, icon, site, { pages = [`https://www.${site}/`], link } = {}) {
+  const host = site.replace(/\./g, '\\.');
+  // a story link has a number id (or a date) somewhere in its path
+  const re = new RegExp(`<a[^>]+href=["']((?:https?:\\/\\/(?:www\\.)?${host})?\\/${link || '(?!wp-content|category|tag|page)[^"\'#]*?\\d{4,}[^"\'#]*'})["'][^>]*>([\\s\\S]{0,600}?)<\\/a>`, 'gi');
+  return { name, icon, paper: true, feeds: [
+    `https://www.${site}/feed/`, `https://www.${site}/rss`,
+    ...pages.map((p) => html(p, re)),
+    ...pages.map((p) => ({ ...html(p, re), via: true })),
+    gnews(site, '7d')] };
+}
+Object.assign(SOURCES, {
+  lankadeepa: paper('ලංකාදීප', '📕', 'lankadeepa.lk', { pages: ['https://www.lankadeepa.lk/latest-news/1'], link: 'latest_news\\/[^"\'#]+\\/1-\\d+' }),
+  dinamina: paper('දිනමිණ', '📘', 'dinamina.lk'),
+  divaina: paper('දිවයින', '📗', 'divaina.lk'),
+  mawbima: paper('මව්බිම', '📙', 'mawbima.lk'),
+  silumina: paper('සිළුමිණ', '📔', 'silumina.lk'),
+  aruna: paper('අරුණ', '🌅', 'aruna.lk'),
+  ada: paper('අද', '🗞️', 'ada.lk'),
+  resa: paper('රැස', '📰', 'resa.lk'),
+});
+const ALL = Object.keys(SOURCES).filter((k) => !SOURCES[k].paper); // TV / web news
+const PAPERS = Object.keys(SOURCES).filter((k) => SOURCES[k].paper);
 
 const clip = (s, n) => { const t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 const dec = (s) => String(s || '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
@@ -206,6 +232,12 @@ function parseFeed(xml, isGoogle) {
   return items;
 }
 
+async function readerHtml(url) {
+  const res = await fetch(`https://r.jina.ai/${url}`, { headers: { 'x-return-format': 'html' }, signal: AbortSignal.timeout(25000) });
+  if (!res.ok) throw new Error(`reader HTTP ${res.status}`);
+  return res.text();
+}
+
 const working = {}; // source -> index of the feed that last worked
 const warned = new Set();
 const feedUrl = (f) => (typeof f === 'string' ? f : (f.html || f.json || f.md));
@@ -216,7 +248,7 @@ async function latest(key) {
   for (const i of order) {
     const f = feeds[i], url = feedUrl(f);
     try {
-      const body = await fetchText(url);
+      const body = f.via ? await readerHtml(url) : await fetchText(url);
       const items = typeof f === 'string' ? parseFeed(body, url.includes('news.google.com')) : f.json ? parseJson(body) : f.md ? parseMd(body, f) : parseHtml(body, f);
       const ok = SOURCES[key].skip ? items.filter((x) => !SOURCES[key].skip.test(x.title)) : items;
       if (ok.length) { if (working[key] !== i) { working[key] = i; console.log(`News: ${key} uses ${url}`); } return ok.slice(0, 15); }
@@ -264,7 +296,8 @@ async function enrich(item) {
   const summary = item.summary || (html ? plain(metaOf(html, 'og:description') || metaOf(html, 'description')) : '');
   // The direct page usually has the real og:image; when only the reader proxy got through, fall back to the
   // first picture it saw (its markdown renders one as a bare image link before the article text).
-  const image = HIRU_LINK.test(item.link) ? await hiruImage(item.link, html, md) : item.image || (html ? metaOf(html, 'og:image') : '') || (md ? (md.match(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/) || [])[1] || '' : '');
+  let image = HIRU_LINK.test(item.link) ? await hiruImage(item.link, html, md) : item.image || (html ? metaOf(html, 'og:image') : '') || (md ? (md.match(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/) || [])[1] || '' : '');
+  if (/logo|default[-_]?image|placeholder/i.test(image)) image = ''; // a site logo is not the story photo
   if (!image) console.log(`News: no og:image on ${item.link}${html ? '' : md ? ' (fell back to reader, still no picture)' : ' (page could not be opened)'}`);
   let body = item.body || '';
   if (FULL && !body) body = html ? pickCluster(paras(html), item.title, summary) : md ? pickCluster(mdLines(md), item.title, summary) : '';
@@ -385,7 +418,13 @@ function removeTarget(sid, jid) {
   if (had) { const m = { ...getSetting(sid, 'newsMeta', {}) }; delete m[jid]; setSetting(sid, 'newsMeta', m); dropStats(sid, jid); }
   return had;
 }
-const pickKeys = (args) => { const ks = args.map((a) => a.toLowerCase()).filter((a) => SOURCES[a]); return ks.length ? [...new Set(ks)] : ALL; };
+const pickFrom = (list) => (args) => { const ks = args.map((a) => a.toLowerCase()).filter((a) => list.includes(a)); return ks.length ? [...new Set(ks)] : list; };
+const pickKeys = pickFrom(ALL), pickPapers = pickFrom(PAPERS);
+
+// Newspaper chats are saved apart from news chats, so .newsoff never touches papers and .paperoff never touches news.
+const getPapers = (sid) => getSetting(sid, 'paperTargets', {});
+const setPaper = (sid, jid, keys) => setSetting(sid, 'paperTargets', { ...getPapers(sid), [jid]: keys });
+function removePaper(sid, jid) { const t = { ...getPapers(sid) }; const had = jid in t; delete t[jid]; setSetting(sid, 'paperTargets', t); return had; }
 
 async function resolveTarget(sock, raw) {
   const t = String(raw || '').trim();
@@ -498,7 +537,7 @@ export function adminNewsView() {
   return {
     ok: true, now, poll: { everyMin: Math.round(POLL_MS / 60000), last: lastPollAt },
     totals: { today: items.reduce((n, i) => n + i.stats.today, 0), total: items.reduce((n, i) => n + i.stats.total, 0) },
-    sources: ALL.map((k) => ({ key: k, name: SOURCES[k].name, icon: SOURCES[k].icon })),
+    sources: Object.keys(SOURCES).map((k) => ({ key: k, name: SOURCES[k].name, icon: SOURCES[k].icon, paper: !!SOURCES[k].paper })),
     items
   };
 }
@@ -589,9 +628,18 @@ async function poll() {
         for (const k of keys) (wants[k] ||= []).push({ sock: rec.sock, sid, jid });
       }
     }
+    for (const [sid, rec] of sessions) { // newspaper chats (.paperadd / .paperon)
+      if (!rec?.sock || rec.status !== 'connected') continue;
+      for (const [jid, keys] of Object.entries(getPapers(sid))) {
+        for (const k of keys) {
+          if (!SOURCES[k] || wants[k]?.some((w) => w.sid === sid && w.jid === jid)) continue; // already added in /admin
+          (wants[k] ||= []).push({ sock: rec.sock, sid, jid });
+        }
+      }
+    }
     const seenAll = { ...getSetting('_news', 'seen', {}) };
     let changed = false;
-    for (const key of ALL) {
+    for (const key of [...ALL, ...PAPERS.filter((k) => wants[k]?.length)]) { // papers are only checked when some chat wants them
       let items;
       try { items = await latest(key); } catch (err) { console.error(`News ${key} failed:`, err?.message || err); continue; }
       const first = !seenAll[key]; // very first run: remember what exists, post nothing (no flood of old stories)
@@ -651,8 +699,52 @@ const one = (key) => ({
 });
 const names = (keys) => keys.map((k) => SOURCES[k].name).join(', ');
 
+const paperCommands = [
+  // .paper            latest headlines of every paper        .paper lankadeepa   one paper
+  { name: 'paper', aliases: ['papers', 'papernews'], react: '🗞️', async run({ reply, args, isOwner }) { const ks = pickPapers(args); return headlines(reply, ks, ks.length === 1 ? 6 : 2, isOwner); } },
+  {
+    name: 'paperon', adminOnly: true, owner: true, react: '🗞️',
+    async run({ reply, sessionId, jid, args }) {
+      const keys = pickPapers(args);
+      setPaper(sessionId, jid, keys);
+      return reply(`✅ Paper news is ON for this chat.\n🗞️ ${names(keys)}\nTurn off: ${PREFIX}paperoff`);
+    }
+  },
+  {
+    name: 'paperadd', adminOnly: true, owner: true, react: '➕',
+    async run({ sock, reply, sessionId, args }) {
+      if (!args[0]) return reply(`Usage: ${PREFIX}paperadd <group link | channel link | jid> [${PAPERS.join(' ')}]`);
+      let info = null;
+      try { info = await resolveInfo(sock, args[0]); } catch (err) { console.error('paperadd resolve error:', err?.message || err); }
+      if (!info) return reply('❌ I could not read that. Send a WhatsApp group link, a channel link, or a jid ending in @g.us / @newsletter.');
+      const keys = pickPapers(args.slice(1));
+      setPaper(sessionId, info.jid, keys);
+      let told = true;
+      try { await announce(sock, { jid: info.jid, name: info.name, sources: keys, footer: { mode: 'bot' }, days: 0, until: 0, addedAt: Date.now() }); } catch (err) { told = false; console.error('paperadd announce error:', err?.message || err); }
+      return reply(`✅ Added ${info.kind}${info.name ? ` *${info.name}*` : ''}:\n${info.jid}\n🗞️ ${names(keys)}${told ? '' : '\n⚠️ I could not send a message there. Check that this number is a member (group) or admin (channel).'}`);
+    }
+  },
+  { name: 'paperoff', adminOnly: true, owner: true, react: '🔕', async run({ reply, sessionId, jid }) { return reply(removePaper(sessionId, jid) ? '🔕 Paper news is OFF for this chat.' : 'ℹ️ Paper news was not on for this chat.'); } },
+  {
+    name: 'paperdel', adminOnly: true, owner: true, react: '➖',
+    async run({ sock, reply, sessionId, args }) {
+      let target = null;
+      try { target = await resolveTarget(sock, args[0]); } catch { /* not readable */ }
+      return reply(target && removePaper(sessionId, target) ? `🔕 Removed:\n${target}` : `ℹ️ Not found. See ${PREFIX}paperlist`);
+    }
+  },
+  {
+    name: 'paperlist', adminOnly: true, owner: true, react: '📋',
+    async run({ reply, sessionId }) {
+      const t = Object.entries(getPapers(sessionId));
+      return reply(t.length ? `📋 *Paper news chats*\n\n${t.map(([j, k], i) => `${i + 1}. ${j}\n   ${names(k)}`).join('\n')}` : `📋 No chats yet. Use ${PREFIX}paperadd <link>.`);
+    }
+  },
+];
+
 export default [
-  { name: 'news', aliases: ['lknews'], react: '📰', async run({ reply, args, isOwner }) { const ks = args.length ? pickKeys(args) : ALL; return headlines(reply, ks, ks.length === 1 ? 6 : 3, isOwner); } },
+  ...paperCommands,
+  { name: 'news', aliases: ['lknews'], react: '📰', async run({ reply, args, isOwner }) { const ks = pickKeys(args); return headlines(reply, ks, ks.length === 1 ? 6 : 3, isOwner); } },
   one('hiru'), one('derana'), one('itn'), one('swarna'), one('sirasa'),
   {
     name: 'newson', adminOnly: true, aliases: ['autonews'], owner: true, react: '📰',

@@ -167,7 +167,14 @@ async function latest(key) {
   for (let i = 0; i < feeds.length; i++) {
     const f = feeds[i], url = feedUrl(f);
     try {
-      const body = await fetchText(url);
+      let body;
+      try { body = await fetchText(url); }
+      catch (err) { // the paper refuses this server: read the same page through the reader service
+        if (typeof f === 'string' || url.includes('news.google.com')) throw err;
+        const res = await fetch(`https://r.jina.ai/${url}`, { headers: { 'x-return-format': 'html' }, signal: AbortSignal.timeout(25000) });
+        if (!res.ok) throw new Error(`${err?.message || err}, reader HTTP ${res.status}`);
+        body = await res.text();
+      }
       const items = typeof f === 'string' ? parseFeed(body) : f.custom ? f.custom(body, url) : parseHtml(body, f);
       if (items.length) return items.slice(0, 15);
       errs.push(`${url}: no stories`);

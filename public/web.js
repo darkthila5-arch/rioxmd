@@ -875,7 +875,7 @@
       }
     };
     const drawNews = (d) => {
-      if (!nwPicked.size && !$('#nwSrc').childElementCount) nwPicked = new Set(d.sources.map((s) => s.key));
+      if (!nwPicked.size && !$('#nwSrc').childElementCount) nwPicked = new Set(d.sources.filter((s) => !s.paper).map((s) => s.key));
       if (!$('#nwSrc').childElementCount) nwChips($('#nwSrc'), nwPicked, d.sources);
       nwFillNumbers(); nwSummary(d);
       nwSig = nwSigOf(d); nwRefs = new Map();
