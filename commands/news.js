@@ -75,15 +75,12 @@ function paper(name, icon, site, { pages = [`https://www.${site}/`], link } = {}
     gnews(site, '14d'),
     `https://news.google.com/rss/search?q=${encodeURIComponent(`site:${site} when:14d`)}&hl=en-LK&gl=LK&ceid=LK:en`] };
 }
+// Only papers that really answer this bot are listed. Dinamina, Mawbima, Silumina and Resa refuse automated requests (HTTP 403)
+// and Aruna builds its news list in the browser; Google News has no usable stories for any of them.
 Object.assign(SOURCES, {
   lankadeepa: paper('ලංකාදීප', '📕', 'lankadeepa.lk', { pages: ['https://www.lankadeepa.lk/latest-news/1'], link: 'latest_news\\/[^"\'#]+\\/1-\\d+' }),
-  dinamina: paper('දිනමිණ', '📘', 'dinamina.lk'),
   divaina: paper('දිවයින', '📗', 'divaina.lk'),
-  mawbima: paper('මව්බිම', '📙', 'mawbima.lk'),
-  silumina: paper('සිළුමිණ', '📔', 'silumina.lk'),
-  aruna: paper('අරුණ', '🌅', 'aruna.lk'),
   ada: paper('අද', '🗞️', 'ada.lk'),
-  resa: paper('රැස', '📰', 'resa.lk'),
 });
 const ALL = Object.keys(SOURCES).filter((k) => !SOURCES[k].paper); // TV / web news
 const PAPERS = Object.keys(SOURCES).filter((k) => SOURCES[k].paper);
@@ -712,7 +709,7 @@ const one = (key) => ({
     return headlines(reply, [key], 6, isOwner);
   }
 });
-const names = (keys) => keys.map((k) => SOURCES[k].name).join(', ');
+const names = (keys) => keys.map((k) => SOURCES[k]?.name || k).join(', '); // a saved chat may still name a removed paper
 
 const paperCommands = [
   // .paper            latest headlines of every paper        .paper lankadeepa   one paper
