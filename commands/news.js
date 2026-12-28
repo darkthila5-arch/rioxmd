@@ -231,6 +231,26 @@ const metaOf = (html, name) => {
   const m = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${name}["'][^>]+content=["']([^"']*)["']`, 'i')) || html.match(new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']${name}["']`, 'i'));
   return m ? dec(m[1]).trim() : '';
 };
+// Hiru refuses many servers (HTTP 403), so the story page comes through the reader service. The FIRST picture on that page is
+// the Hiru logo, not the story photo. Story photos are always under cdn.hirunews.lk/Data/News_Images/, so only those are accepted.
+const HIRU_LINK = /^https?:\/\/(?:www\.)?hirunews\.lk\//i;
+const HIRU_PHOTO = /https?:\/\/cdn\.hirunews\.lk\/Data\/News_Images\/[^\s"'()<>\]]+?\.(?:jpe?g|png|webp)/i;
+const hiruPhoto = (s) => (String(s || '').match(HIRU_PHOTO) || [])[0] || '';
+async function hiruImage(link, html, md) {
+  const og = hiruPhoto(metaOf(html, 'og:image'));
+  if (og) return og;
+  // cut off the "Latest News" list below the story, so another story's thumbnail is never taken
+  const fromMd = hiruPhoto(String(md || '').split(/#+\s*Latest News/i)[0]);
+  if (fromMd) return fromMd;
+  // the text version had no photo: ask the reader for the page's HTML and take its og:image
+  try {
+    const res = await fetch(`https://r.jina.ai/${link}`, { headers: { 'x-return-format': 'html' }, signal: AbortSignal.timeout(20000) });
+    if (res.ok) return hiruPhoto(metaOf(await res.text(), 'og:image'));
+    console.log(`News: reader (html) HTTP ${res.status} for ${link}`);
+  } catch (err) { console.log(`News: reader (html) error (${err?.message || err}) for ${link}`); }
+  return '';
+}
+
 // The feed rarely has the picture, so a new story's own page is opened for its og:image and description.
 async function enrich(item) {
   if (item.link.includes('news.google.com')) return item;
@@ -244,7 +264,7 @@ async function enrich(item) {
   const summary = item.summary || (html ? plain(metaOf(html, 'og:description') || metaOf(html, 'description')) : '');
   // The direct page usually has the real og:image; when only the reader proxy got through, fall back to the
   // first picture it saw (its markdown renders one as a bare image link before the article text).
-  const image = item.image || (html ? metaOf(html, 'og:image') : '') || (md ? (md.match(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/) || [])[1] || '' : '');
+  const image = HIRU_LINK.test(item.link) ? await hiruImage(item.link, html, md) : item.image || (html ? metaOf(html, 'og:image') : '') || (md ? (md.match(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/) || [])[1] || '' : '');
   if (!image) console.log(`News: no og:image on ${item.link}${html ? '' : md ? ' (fell back to reader, still no picture)' : ' (page could not be opened)'}`);
   let body = item.body || '';
   if (FULL && !body) body = html ? pickCluster(paras(html), item.title, summary) : md ? pickCluster(mdLines(md), item.title, summary) : '';
@@ -263,6 +283,13 @@ async function imageBuffer(url, ref) {
     if (buf.length <= 1000 || buf.length >= 6 * 1048576) { console.log(`News: image wrong size (${buf.length} bytes) ${url}`); return null; }
     return buf;
   } catch (err) { console.log(`News: image download error (${err?.message || err}) ${url}`); return null; }
+}
+
+// Hiru only: if its picture server also refuses this server, fetch the same photo through a public image proxy.
+async function newsImage(url, ref) {
+  const buf = await imageBuffer(url, ref);
+  if (buf || !url || !HIRU_LINK.test(ref || '')) return buf;
+  return imageBuffer(`https://images.weserv.nl/?url=${encodeURIComponent(url)}`);
 }
 
 // Some sites repeat the headline inside the description (and add a tagline). Drop that so the post is not the same text twice.
@@ -577,7 +604,7 @@ async function poll() {
       if (first || !wants[key]?.length) continue;
       for (const item of fresh.slice(0, MAX_PER_CYCLE).reverse()) { // oldest first
         const full = await enrich(item);
-        const img = await imageBuffer(full.image, full.link);
+        const img = await newsImage(full.image, full.link);
         for (const t of wants[key]) {
           try { await post(t.sock, t.jid, key, full, img, footerOf(t.t)); noteStat(t.sid, t.jid, true, full.title); } catch (err) { console.error(`News post to ${t.jid} failed:`, err?.message || err); noteStat(t.sid, t.jid, false, err?.message || 'could not post'); }
           await sleep(1500); // slow and steady: bulk posting is what gets numbers banned
